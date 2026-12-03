@@ -35,9 +35,9 @@ POST 使用 `Content-Type: application/json`，请求字段见表。GET 参数�
 | 1 登记 | 发行 `POST /draft`、`GET /draft` | 登记完整校样，见下文。按 `revision_id` 查询原校样。 |
 | 2 冻结 | 发行 `POST /freeze`、`GET /freeze` | `revision_id`，返回整份冻结修订。重复冻结返回原快照。 |
 | 3 发单 | 发行 `POST /preview`、`POST /issue`、`GET /ticket` | 预览收 `revision_id` 和可选的 `choices`。发单收 `scene_id`、`revision_id`、`issue_id`，返回场次、修订、发行号和按席位编排的 `tickets`。按 `scene_id`、`seat` 领取单个原件。 |
-| 4 实讲 | 本席 `POST /accept`、`GET /held`、`POST /speak`、`GET /receipt` | 接单收 `scene_id` 和原 `ticket`。`/held` 按 `scene_id` 查询。实讲收 `scene_id`、`seat`、`fragment_id`、`request_id`，返回原首执，包含实际片段号、素材和 `receipt_id`。以 `request_id` 查询原首执。 |
-| 5 收件 | 收场 `POST /receive`、`GET /received` | 提交 `scene_id` 和未改动的 `receipt`。返回核认的原件与 `qualifications`。按 `scene_id` 查本场已收的原件和资格。 |
-| 6 封册 | 收场 `POST /seal`、`GET /seal`、`GET /book`、`GET /book/by-seat`、`GET /book/by-obligation` | 封册收 `scene_id`、`request_id`。齐件成功返回 `status=sealed` 与 `book`，缺件返回 `status=pending` 及 `missing_seats`。按 `request_id` 复领封册结果，或按 `book_id` 查询原册和两种出处视图。 |
+| 4 实讲 | 本席 `POST /accept`、`GET /held`、`POST /speak`、`POST /retake`、`GET /receipt`、`GET /current` | 接单收 `scene_id` 和原 `ticket`。`/held` 按 `scene_id` 查询。实讲收 `scene_id`、`seat`、`fragment_id`、`request_id`，返回原首执，包含实际片段号、素材和 `receipt_id`。复讲场首讲后 `/retake` 同参复讲一次，返回独立原执并成为当前件。以 `request_id` 查询原首执或复讲原执，`/current` 取本席当前件。 |
+| 5 收件 | 收场 `POST /receive`、`GET /received` | 提交 `scene_id` 和未改动的 `receipt`。返回核认的原件与 `qualifications`。按 `scene_id` 查本场已收的原件和资格。复讲场签册以远程当前件核定为准，实收历史不代替本次核定。 |
+| 6 封册 | 收场 `POST /seal`、`GET /seal`、`GET /book`、`GET /book/by-seat`、`GET /book/by-obligation` | 封册收 `scene_id`、`request_id`。普通场齐件成功返回 `status=sealed` 与 `book`，缺件返回 `status=pending` 及 `missing_seats`；复讲场远程核对两席当前件，缺首讲、断联或共存待核返回 HTTP `202`、`status=pending` 与 `scene_id`。按 `request_id` 复领封册结果，或按 `book_id` 查询原册和两种出处视图。 |
 
 登记校样字段为 `revision_id`、`obligations`、`fragments`、`choices`。每项义务形如 `{"id":"A","label":"引入"}`。每段片段含 `id`、`text`、`audio`、`qualifications`，其中 `audio` 为非空 PCM WAV 的 Base64，`qualifications` 为可承担的义务号数组。`choices` 为按 `E`、`W` 组织的片段号数组。样例场次中的 `sample` 在提交前展开为相应素材文件里的 `text` 与 `audio`。
 
@@ -45,11 +45,20 @@ POST 使用 `Content-Type: application/json`，请求字段见表。GET 参数�
 
 重投同场次、同修订、同发行号复领原票据。每场每席只有一位原执，同席请求号同参重投返回原件。收场台按场次与席位保留首份有效回件，原件重送复用实收。只有两份相容实收齐备后才提交场册、成功封册号及实讲出处。同号待齐后可补件重办。已封场册及两种查询视图只使用封存记录。
 
+## 复讲场
+
+发单 `POST /issue` 在原字段之外接受可选布尔 `retake`（缺省 `false`），该选项随场次固定，同号改动返回 `409`，票据与冻结发行记录都带这一标记。复讲场首讲仍走 `/speak`，每席首讲后可凭本席冻结单上的片段沿 `POST /retake` 复讲一次；复讲生成有独立 `receipt_id` 的新原执并立即成为本席当前件，同段复讲同样产生新原执。`GET /receipt?request_id=…` 可分别查回首讲与复讲两笔，`GET /current?scene_id=…` 返回本席当前件（复讲件优先，否则首讲件）。
+
+复讲场的签册不依赖实收历史：收场台经 HTTP 向两个独立席台核对，先对两席办理停办（`POST /seal-hold`），再各轮询两次 `GET /current`，两轮当前件完全一致才认定该对原执在本次请求窗口内曾共存；随后仍按冻结发行验证原件、用原配法核定义务归属。两席可达、齐件且稳定时办成，册内两席实讲、义务归属及两种出处固定为签册当时的那一对原执，日后复讲不改册。缺首讲、席台不可达或无法核定共存时返回 `202`、`status=pending` 与 `scene_id`，不出新册；同号原参可续办并在办成时解除相关停办，改参返回 `409`。
+
+本展采用的口径是：实际参加签册的席在签册期间暂缓复讲，其 `POST /retake` 返回 `202`，未参加停办的席仍可离线复讲（发行台与收场台都不可达时，凭已装妥的冻结单办理）。回包丢失或服务重开、联络恢复后，同号重投签册可结清办理并解除停办；暂缓的复讲在恢复资格后按原号原参办成，已成功的复讲同号同参复领原执。普通场与旧册流程不变，收场台仍可用 `--east-url`、`--west-url` 指明两席 HTTP 基址，缺省时普通场照常工作。
+
 | 状态 | 业务含义 |
 | --- | --- |
+| `202` | 复讲场签册因缺首讲、席台不可达或共存待核而暂缓（`status=pending`），或席台在签册停办期间复讲被暂缓；同号原参可续办。 |
 | `400` | 输入形状或值错误，例如义务重复、未知义务、重复片段、无效素材。 |
 | `404` | 查不到指定修订、正式领讲单、本席记录或成功封册原件。 |
-| `409` | 预览外的正式发行拒绝、同号异参、该席已实讲、同席收件冲突、场次已封册或齐件后归属不相容。 |
+| `409` | 预览外的正式发行拒绝、同号异参、该席已实讲、同席收件冲突、场次已封册、复讲资格不符或齐件后归属不相容。 |
 | `422` | 错席、单外片段、凭证内容改动或回件与冻结场次不相容。 |
 | `500` | 持久层办理失败。若发单事务写入中断，两席均不出现该次新单。 |
 

@@ -66,6 +66,15 @@ class Exhibit:
     def seat_db(self, seat):
         return self.root / f'seat-{seat}.sqlite3'
 
+    def _seat_url(self, seat):
+        service = self.services.get(seat)
+        return None if service is None else f'http://127.0.0.1:{service[0].server_port}'
+
+    def refresh_archive_urls(self):
+        server, _ = self.services['archive']
+        server.settings['east_url'] = self._seat_url('E')
+        server.settings['west_url'] = self._seat_url('W')
+
     def start(self, name):
         if name in self.services:
             raise RuntimeError(f'{name} already started')
@@ -76,7 +85,8 @@ class Exhibit:
         elif name == 'archive':
             path = self.root / 'archive.sqlite3'
             initialize_archive_desk(path)
-            server = DeskServer(ArchiveHandler, path=path, key=self.key, issuing_path=self.issuing_db)
+            server = DeskServer(ArchiveHandler, path=path, key=self.key, issuing_path=self.issuing_db,
+                                east_url=None, west_url=None, live_seats=self._seat_url)
         else:
             path = self.seat_db(name)
             initialize_performance_desk(path, name)
@@ -130,9 +140,18 @@ class Exhibit:
         self.request('issuing', '/draft', body=draft)
         return self.request('issuing', '/freeze', body={'revision_id': draft['revision_id']})
 
-    def issue(self, scene_id, revision_id='R1', issue_id=None, status=200):
-        return self.request('issuing', '/issue', body={'scene_id': scene_id, 'revision_id': revision_id,
-                                                       'issue_id': issue_id or f'issue-{scene_id}'}, status=status)
+    def issue(self, scene_id, revision_id='R1', issue_id=None, status=200, retake=False):
+        body = {'scene_id': scene_id, 'revision_id': revision_id,
+                'issue_id': issue_id or f'issue-{scene_id}'}
+        if retake:
+            body['retake'] = True
+        return self.request('issuing', '/issue', body=body, status=status)
+
+    def retake(self, scene_id, seat, fragment_id, request_id=None, status=200):
+        return self.request(seat, '/retake', body={'scene_id': scene_id, 'seat': seat,
+                                                   'fragment_id': fragment_id,
+                                                   'request_id': request_id or f'{scene_id}-{seat}-retake'},
+                            status=status)
 
     def ticket(self, scene_id, seat, status=200):
         return self.request('issuing', '/ticket', query={'scene_id': scene_id, 'seat': seat}, status=status)

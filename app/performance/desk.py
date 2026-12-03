@@ -1,5 +1,8 @@
+from app.performance.holds import (active_hold, describe_hold, initialize_holds, place_hold,
+                                   release_hold)
 from app.performance.intake import accept_ticket, initialize_held_tickets, load_held_ticket
 from app.performance.receipts import find_receipt, initialize_receipts
+from app.performance.retake import current, retake
 from app.performance.speaking import speak
 from app.service import (JSONHandler, Problem, SEATS, database, desk_arguments, fields,
                          read_key, run_server, seat_id, text)
@@ -9,6 +12,7 @@ def initialize_performance_desk(path, seat):
     with database(path) as connection:
         initialize_held_tickets(connection, seat)
         initialize_receipts(connection)
+        initialize_holds(connection)
 
 
 class PerformanceHandler(JSONHandler):
@@ -31,12 +35,35 @@ class PerformanceHandler(JSONHandler):
                                    text(value['fragment_id'], 'fragment_id'),
                                    text(value['request_id'], 'request_id'), key)
                     return 200, result
+                case 'POST', '/retake':
+                    fields(value, 'scene_id', 'seat', 'fragment_id', 'request_id')
+                    result = retake(connection, local, text(value['scene_id'], 'scene_id'), seat_id(value['seat']),
+                                    text(value['fragment_id'], 'fragment_id'),
+                                    text(value['request_id'], 'request_id'), key)
+                    return 200, result
                 case 'GET', '/receipt':
                     fields(value, 'request_id')
                     original = find_receipt(connection, text(value['request_id'], 'request_id'))
                     if original is None:
                         raise Problem(404, 'receipt_not_found')
                     return 200, original
+                case 'GET', '/current':
+                    fields(value, 'scene_id')
+                    return 200, current(connection, text(value['scene_id'], 'scene_id'), key)
+                case 'POST', '/seal-hold':
+                    scene_id, seat, request_id = describe_hold(value)
+                    if seat != local:
+                        raise Problem(422, 'wrong_seat')
+                    load_held_ticket(connection, scene_id, key)
+                    place_hold(connection, scene_id, seat, request_id)
+                    return 200, {'scene_id': scene_id, 'seat': seat, 'request_id': request_id, 'held': True}
+                case 'POST', '/seal-release':
+                    scene_id, seat, request_id = describe_hold(value)
+                    if seat != local:
+                        raise Problem(422, 'wrong_seat')
+                    release_hold(connection, scene_id, seat, request_id)
+                    return 200, {'scene_id': scene_id, 'seat': seat, 'request_id': request_id, 'held':
+                                 bool(active_hold(connection, scene_id, seat))}
         raise Problem(404, 'unknown_route')
 
 

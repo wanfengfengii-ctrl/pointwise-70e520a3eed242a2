@@ -3,7 +3,7 @@ from pathlib import Path
 from app.archive.books import find_by_seal_number, get_book, initialize_books
 from app.archive.by_obligation import view_by_obligation
 from app.archive.by_seat import view_by_seat
-from app.archive.close import seal
+from app.archive.close import SealPending, seal
 from app.fulfillment.intake import initialize_inbox, list_received, receive
 from app.fulfillment.session import load_close_context
 from app.service import (JSONHandler, Problem, database, desk_arguments, fields, read_key,
@@ -33,8 +33,19 @@ class ArchiveHandler(JSONHandler):
                     return 200, {'scene_id': context.scene_id, 'received': [item.payload() for item in received]}
                 case 'POST', '/seal':
                     fields(value, 'scene_id', 'request_id')
-                    result = seal(connection, source, text(value['scene_id'], 'scene_id'),
-                                  text(value['request_id'], 'request_id'), key)
+                    seat_urls = {}
+                    url_keys = {'E': 'east_url', 'W': 'west_url'}
+                    for seat in ('E', 'W'):
+                        configured = settings.get(url_keys[seat])
+                        if configured is None:
+                            live = settings.get('live_seats')
+                            configured = None if live is None else live(seat)
+                        seat_urls[seat] = configured
+                    try:
+                        result = seal(connection, source, text(value['scene_id'], 'scene_id'),
+                                      text(value['request_id'], 'request_id'), key, seat_urls)
+                    except SealPending as pending:
+                        return 202, pending.response()
                     return 200, result
                 case 'GET', '/seal':
                     fields(value, 'request_id')
@@ -56,10 +67,13 @@ class ArchiveHandler(JSONHandler):
 def main(argv=None):
     parser = desk_arguments('Scene archive desk')
     parser.add_argument('--issuing-db', required=True, type=Path)
+    parser.add_argument('--east-url', default=None)
+    parser.add_argument('--west-url', default=None)
     args = parser.parse_args(argv)
     key = read_key(args.key)
     initialize_archive_desk(args.db)
-    run_server(ArchiveHandler, args.port, path=args.db, key=key, issuing_path=args.issuing_db)
+    run_server(ArchiveHandler, args.port, path=args.db, key=key, issuing_path=args.issuing_db,
+               east_url=args.east_url, west_url=args.west_url)
 
 
 if __name__ == '__main__':

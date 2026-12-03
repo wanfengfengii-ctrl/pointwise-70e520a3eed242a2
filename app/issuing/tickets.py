@@ -4,7 +4,7 @@ import json
 from app.scripts.fragments import Fragment, fragment_payload, register_fragments
 from app.scripts.freeze import FrozenScript, decode_frozen_script, encode_frozen_script
 from app.scripts.obligations import Obligation, validate_obligations
-from app.service import Problem, SEATS, attest, fields, json_text, seat_id, text, verified_body
+from app.service import Problem, SEATS, attest, json_text, seat_id, text, verified_body
 
 
 @dataclass(frozen=True)
@@ -15,6 +15,7 @@ class Ticket:
     seat: str
     obligations: tuple[Obligation, ...]
     fragments: tuple[Fragment, ...]
+    retake: bool = False
 
 
 @dataclass(frozen=True)
@@ -22,11 +23,12 @@ class IssuedManifest:
     scene_id: str
     issue_id: str
     script: FrozenScript
+    retake: bool = False
 
     def ticket_for(self, seat):
         revision = self.script.revision
         return Ticket(self.scene_id, self.issue_id, revision.revision_id, seat, revision.obligations,
-                      tuple(revision.fragments[item] for item in revision.choices[seat]))
+                      tuple(revision.fragments[item] for item in revision.choices[seat]), self.retake)
 
 
 def initialize_tickets(connection):
@@ -44,37 +46,44 @@ def initialize_tickets(connection):
             PRIMARY KEY (scene_id, seat)
         );
     ''')
+    columns = {row['name'] for row in connection.execute('PRAGMA table_info(issued_scenes)')}
+    if 'retake' not in columns:
+        connection.execute('ALTER TABLE issued_scenes ADD COLUMN retake INTEGER NOT NULL DEFAULT 0')
 
 
-def build_manifest(scene_id, issue_id, script):
-    return IssuedManifest(scene_id, issue_id, script)
+def build_manifest(scene_id, issue_id, script, retake=False):
+    return IssuedManifest(scene_id, issue_id, script, retake)
 
 
 def encode_ticket(ticket, key):
     payload = {
         'scene_id': ticket.scene_id, 'issue_id': ticket.issue_id, 'revision_id': ticket.revision_id,
         'seat': ticket.seat, 'obligations': [asdict(item) for item in ticket.obligations],
-        'fragments': [fragment_payload(item) for item in ticket.fragments],
+        'fragments': [fragment_payload(item) for item in ticket.fragments], 'retake': ticket.retake,
     }
     return attest('issued-ticket', payload, key)
 
 
 def decode_ticket(value, key):
     payload = verified_body('issued-ticket', value, key)
-    fields(payload, 'scene_id', 'issue_id', 'revision_id', 'seat', 'obligations', 'fragments')
+    expected = {'scene_id', 'issue_id', 'revision_id', 'seat', 'obligations', 'fragments', 'retake'}
+    if set(payload) != expected:
+        raise Problem(422, 'invalid_proof')
+    if not isinstance(payload['retake'], bool):
+        raise Problem(422, 'invalid_proof')
     obligations = validate_obligations(payload['obligations'])
     fragments = register_fragments(payload['fragments'], {item.id for item in obligations})
     if not fragments:
         raise Problem(422, 'empty_ticket')
     return Ticket(text(payload['scene_id'], 'scene_id'), text(payload['issue_id'], 'issue_id'),
                   text(payload['revision_id'], 'revision_id'), seat_id(payload['seat']),
-                  obligations, tuple(fragments.values()))
+                  obligations, tuple(fragments.values()), payload['retake'])
 
 
 def store_manifest(connection, manifest, key):
-    connection.execute('INSERT INTO issued_scenes VALUES (?, ?, ?, ?)',
+    connection.execute('INSERT INTO issued_scenes VALUES (?, ?, ?, ?, ?)',
                        (manifest.scene_id, manifest.issue_id, manifest.script.revision.revision_id,
-                        json_text(encode_frozen_script(manifest.script))))
+                        json_text(encode_frozen_script(manifest.script)), int(manifest.retake)))
     tickets = {}
     for seat in SEATS:
         payload = encode_ticket(manifest.ticket_for(seat), key)
@@ -93,11 +102,13 @@ def get_ticket(connection, scene_id, seat):
 
 
 def load_issued_manifest(connection, scene_id):
-    row = connection.execute('SELECT issue_id, snapshot FROM issued_scenes WHERE scene_id = ?',
+    row = connection.execute('SELECT issue_id, snapshot, retake FROM issued_scenes WHERE scene_id = ?',
                              (scene_id,)).fetchone()
     if row is None:
         return None
-    return IssuedManifest(scene_id, row['issue_id'], decode_frozen_script(json.loads(row['snapshot'])))
+    keys = row.keys()
+    retake = bool(row['retake']) if 'retake' in keys else False
+    return IssuedManifest(scene_id, row['issue_id'], decode_frozen_script(json.loads(row['snapshot'])), retake)
 
 
 def issuing_scene_for_number(connection, issue_id):

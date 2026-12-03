@@ -1,7 +1,10 @@
 from dataclasses import asdict, dataclass
 import json
 
-from app.service import Problem, attest, fields, json_text, record_id, seat_id, text, verified_body
+from app.service import Problem, attest, fields, json_text, record_id, seat_id, text, transaction, verified_body
+
+FIRST = 'first'
+RETAKE = 'retake'
 
 
 @dataclass(frozen=True)
@@ -40,15 +43,31 @@ def decode_return(value, key):
 def initialize_receipts(connection):
     connection.execute('''CREATE TABLE IF NOT EXISTS performance_receipts (
         request_id TEXT PRIMARY KEY NOT NULL,
-        scene_id TEXT UNIQUE NOT NULL REFERENCES held_tickets(scene_id),
-        payload TEXT NOT NULL
+        scene_id TEXT NOT NULL REFERENCES held_tickets(scene_id),
+        kind TEXT NOT NULL CHECK (kind IN ('first', 'retake')),
+        payload TEXT NOT NULL,
+        UNIQUE (scene_id, kind)
     )''')
+    columns = {row['name'] for row in connection.execute('PRAGMA table_info(performance_receipts)')}
+    if columns and 'kind' not in columns:
+        with transaction(connection):
+            connection.execute('ALTER TABLE performance_receipts RENAME TO performance_receipts_legacy')
+            connection.execute('''CREATE TABLE performance_receipts (
+                request_id TEXT PRIMARY KEY NOT NULL,
+                scene_id TEXT NOT NULL REFERENCES held_tickets(scene_id),
+                kind TEXT NOT NULL CHECK (kind IN ('first', 'retake')),
+                payload TEXT NOT NULL,
+                UNIQUE (scene_id, kind)
+            )''')
+            connection.execute('''INSERT INTO performance_receipts (request_id, scene_id, kind, payload)
+                SELECT request_id, scene_id, 'first', payload FROM performance_receipts_legacy''')
+            connection.execute('DROP TABLE performance_receipts_legacy')
 
 
-def store_first_receipt(connection, receipt, key):
+def store_receipt(connection, receipt, kind, key):
     original = encode_return(receipt, key)
-    connection.execute('INSERT INTO performance_receipts VALUES (?, ?, ?)',
-                       (receipt.request_id, receipt.scene_id, json_text(original)))
+    connection.execute('INSERT INTO performance_receipts VALUES (?, ?, ?, ?)',
+                       (receipt.request_id, receipt.scene_id, kind, json_text(original)))
     return original
 
 
@@ -58,6 +77,12 @@ def find_receipt(connection, request_id):
     return None if row is None else json.loads(row['payload'])
 
 
-def scene_has_receipt(connection, scene_id):
-    return connection.execute('SELECT 1 FROM performance_receipts WHERE scene_id = ?',
-                              (scene_id,)).fetchone() is not None
+def find_scene_receipt(connection, scene_id, kind):
+    row = connection.execute('SELECT payload FROM performance_receipts WHERE scene_id = ? AND kind = ?',
+                             (scene_id, kind)).fetchone()
+    return None if row is None else json.loads(row['payload'])
+
+
+def current_receipt(connection, scene_id):
+    return (find_scene_receipt(connection, scene_id, RETAKE)
+            or find_scene_receipt(connection, scene_id, FIRST))

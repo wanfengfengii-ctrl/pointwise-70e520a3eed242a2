@@ -44,10 +44,15 @@ class IssuingHandler(JSONHandler):
                                               value.get('choices'))
                     return 200, verdict.payload()
                 case 'POST', '/issue':
-                    fields(value, 'scene_id', 'revision_id', 'issue_id')
+                    allowed = {'scene_id', 'revision_id', 'issue_id', 'retake'}
+                    if set(value) not in ({'scene_id', 'revision_id', 'issue_id'}, allowed):
+                        raise Problem(400, 'invalid_fields', expected=sorted(allowed))
+                    retake = value.get('retake', False)
+                    if not isinstance(retake, bool):
+                        raise Problem(400, 'invalid_retake_option')
                     result = issue_pair(connection, text(value['scene_id'], 'scene_id'),
                                         text(value['revision_id'], 'revision_id'),
-                                        text(value['issue_id'], 'issue_id'), settings['key'])
+                                        text(value['issue_id'], 'issue_id'), settings['key'], retake)
                     return 200, result
                 case 'GET', '/ticket':
                     fields(value, 'scene_id', 'seat')

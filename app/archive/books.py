@@ -25,12 +25,27 @@ class SealedBook:
 
 
 def initialize_books(connection):
-    connection.execute('''CREATE TABLE IF NOT EXISTS books (
-        book_id TEXT PRIMARY KEY NOT NULL,
-        scene_id TEXT UNIQUE NOT NULL,
-        seal_request_id TEXT UNIQUE NOT NULL,
-        payload TEXT NOT NULL
-    )''')
+    connection.executescript('''
+        CREATE TABLE IF NOT EXISTS books (
+            book_id TEXT PRIMARY KEY NOT NULL,
+            scene_id TEXT UNIQUE NOT NULL,
+            seal_request_id TEXT UNIQUE NOT NULL,
+            payload TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS seal_requests (
+            request_id TEXT PRIMARY KEY NOT NULL,
+            scene_id TEXT NOT NULL
+        );
+    ''')
+
+
+def register_seal_request(connection, request_id, scene_id):
+    row = connection.execute('SELECT scene_id FROM seal_requests WHERE request_id = ?',
+                             (request_id,)).fetchone()
+    if row is None:
+        connection.execute('INSERT INTO seal_requests VALUES (?, ?)', (request_id, scene_id))
+    elif row['scene_id'] != scene_id:
+        raise Problem(409, 'seal_number_conflict')
 
 
 def store_book(connection, book):
